@@ -1,0 +1,22 @@
+workflows:
+  android-apk:
+    name: Android APK
+    max_build_duration: 30
+    environment:
+      node: 20
+    scripts:
+      - name: Install packages
+        script: npm install
+      - name: Create Android project
+        script: |
+          npx cap add android || true
+          mkdir -p www
+          cp -r www/* www/ 2>/dev/null || true
+          npx cap sync android
+      - name: Build APK
+        script: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+    artifacts:
+      - android/app/build/outputs/**/*.apk
