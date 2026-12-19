@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="si">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Clip Maker</title>
+<style>
+:root{--bg:#f5f6f8;--fg:#14161a;--card:#fff;--mut:#6b7280;--acc:#6d4aff;color-scheme:light}
+@media (prefers-color-scheme: dark){:root:not([data-theme=light]){--bg:#0f1115;--fg:#eceef2;--card:#1a1d24;--mut:#9aa3b2;--acc:#8b74ff;color-scheme:dark}}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font-family:system-ui,-apple-system,sans-serif;background:var(--bg);color:var(--fg);padding:env(safe-area-inset-top,0px) 12px env(safe-area-inset-bottom,0px)}
+.wrap{max-width:960px;margin:0 auto;display:grid;gap:14px;padding:12px 0}
+@media(min-width:800px){.wrap{grid-template-columns:1fr 1fr}.full{grid-column:1/-1}}
+.card{background:var(--card);border-radius:14px;padding:14px}
+h1{font-size:20px;margin:4px 0}
+h2{font-size:16px;margin:0 0 10px}
+button{background:var(--acc);color:#fff;border:0;border-radius:10px;padding:10px 14px;font-size:15px;cursor:pointer}
+button.ghost{background:transparent;color:var(--acc);border:1px solid var(--acc)}
+button:disabled{opacity:.5;cursor:default}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+.dur button{flex:1}
+input[type=text],input[type=number],select{width:100%;padding:9px;border-radius:10px;border:1px solid #8885;background:transparent;color:var(--fg);font-size:15px;margin:4px 0 10px}
+label.mut{display:block;font-size:13px;color:var(--mut)}
+.clip{display:flex;gap:8px;align-items:center;padding:8px 0;border-bottom:1px solid #8883}
+.clip .thumb{width:56px;height:56px;object-fit:cover;border-radius:8px;background:#000;flex:none}
+.clip .name{flex:1;font-size:13px;color:var(--mut);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0}
+.clip input{width:72px;margin:0}
+canvas{width:100%;height:auto;background:#000;border-radius:12px;max-height:60vh;display:block}
+.mut{color:var(--mut);font-size:13px}
+.parts a{display:block;margin:8px 0;color:var(--acc);font-size:15px}
+</style>
+</head>
+<body>
+<div class="wrap">
+<div class="card full">
+  <h1>🎬 Clip Maker</h1>
+  <p class="mut">Clips එකතු කරලා 10s / 15s / 30s / 55s video හදන්න. 55s ට වැඩි නම් ඉබේම 55s parts වලට කඩනවා.</p>
+</div>
+<div class="card">
+  <h2>1. Clips එකතු කරන්න</h2>
+  <input type="file" id="files" accept="video/*,image/*" multiple>
+  <div id="list"></div>
+</div>
+<div class="card">
+  <h2>2. Settings</h2>
+  <div class="row dur">
+    <button class="ghost" data-d="10">10s</button>
+    <button class="ghost" data-d="15">15s</button>
+    <button class="ghost" data-d="30">30s</button>
+    <button class="ghost" data-d="55">55s</button>
+  </div>
+  <p class="mut" id="sum"></p>
+  <label class="mut">Total duration (තත්පර). 55 ට වැඩි දැම්මොත් parts වෙනවා</label>
+  <input type="number" id="total" min="1" value="30">
+  <label class="mut">Aspect ratio</label>
+  <select id="aspect">
+    <option value="9:16">Vertical 9:16 (Reels / TikTok)</option>
+    <option value="16:9">Landscape 16:9</option>
+    <option value="1:1">Square 1:1</option>
+  </select>
+  <label class="mut">Caption (optional)</label>
+  <input type="text" id="caption" placeholder="ඔයාගේ text එක">
+  <label class="mut">Background music (optional)</label>
+  <input type="file" id="music" accept="audio/*">
+</div>
+<div class="card full">
+  <h2>3. Preview & Make</h2>
+  <canvas id="cv" width="720" height="1280"></canvas>
+  <div class="row" style="margin-top:10px">
+    <button id="prev">▶ Preview</button>
+    <button id="make">⬇ Video හදන්න</button>
+  </div>
+  <p class="mut" id="status"></p>
+  <div class="parts" id="parts"></div>
+</div>
+</div>
+<video id="hv" muted playsinline style="display:none"></video>
+<img id="hi" alt="" style="display:none">
+<audio id="ma" style="display:none"></audio>
+<script>
+const $ = id => document.getElementById(id);
+let clips = [];
+let musicUrl = null;
+const cv = $('cv'), ctx = cv.getContext('2d');
+const hv = $('hv'), hi = $('hi'), ma = $('ma');
+
+function dims(){
+  const a = $('aspect').value;
+  return a === '16:9' ? [1280, 720] : a === '1:1' ? [720, 720] : [720, 1280];
+}
+function applyDims(){ const [w, h] = dims(); cv.width = w; cv.height = h; }
+$('aspect').onchange = applyDims;
+applyDims();
+
+$('files').onchange = async e => {
+  for (const f of e.target.files) {
+    const url = URL.createObjectURL(f);
+    const isVid = f.type.startsWith('video');
+    let dur = 5;
+    if (isVid) {
+      dur = await new Promise(r => {
+        const v = document.createElement('video');
+        v.preload = 'metadata'; v.src = url;
+        v.onloadedmetadata = () => r(v.duration || 5);
+        v.onerror = () => r(5);
+      });
+    }
+    clips.push({ url, type: isVid ? 'video' : 'image', name: f.name, dur: 5 });
+  }
+  e.target.value = '';
+  autoSplit();
+};
+
+$('music').onchange = e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  musicUrl = URL.createObjectURL(f);
+  ma.src = musicUrl;
+};
+
+document.querySelectorAll('[data-d]').forEach(b => b.onclick = () => {
+  $('total').value = b.dataset.d;
+  autoSplit();
+});
+$('total').oninput = autoSplit;
+
+function autoSplit(){
+  const total = Math.max(1, parseFloat($('total').value) || 30);
+  if (clips.length) {
+    const each = total / clips.length;
+    clips.forEach(c => c.dur = Math.max(0.5, Math.round(each * 10) / 10));
+  }
+  renderList();
+}
+
+function renderList(){
+  const L = $('list');
+  L.innerHTML = '';
+  clips.forEach((c, i) => {
+    const d = document.createElement('div');
+    d.className = 'clip';
+    const tag = c.type === 'video' ? 'video' : 'img';
+    const extra = c.type === 'video' ? 'muted preload="metadata"' : 'alt=""';
+    d.innerHTML = `<${tag} class="thumb" src="${c.url}" ${extra}></${tag}>
+      <div class="name">${i + 1}. ${c.name}</div>
+      <input type="number" step="0.1" min="0.5" value="${c.dur}" title="seconds">
+      <button class="ghost" style="padding:6px 10px">✕</button>`;
+    d.querySelector('input').onchange = e => {
+      c.dur = Math.max(0.5, parseFloat(e.target.value) || 1);
+      updateSum();
+    };
+    d.querySelector('button').onclick = () => { clips.splice(i, 1); autoSplit(); };
+    L.appendChild(d);
+  });
+  updateSum();
+}
+
+function updateSum(){
+  const sum = clips.reduce((a, c) => a + c.dur, 0);
+  const parts = Math.ceil(sum / 55);
+  $('sum').textContent = clips.length
+    ? `Clips total: ${sum.toFixed(1)}s · Parts (≤55s): ${parts}`
+    : '';
+}
+
+function buildParts(){
+  const parts = [];
+  let cur = [], len = 0;
+  for (const c of clips) {
+    let remain = c.dur, startAt = 0;
+    while (remain > 0.001) {
+      const take = Math.min(55 - len, remain);
+      cur.push({ clip: c, start: startAt, dur: take });
+      len += take; startAt += take; remain -= take;
+      if (len >= 55 - 0.001) { parts.push(cur); cur = []; len = 0; }
+    }
+  }
+  if (cur.length) parts.push(cur);
+  return parts;
+}
+
+function pickMime(){
+  for (const m of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm']) {
+    if (window.MediaRecorder && MediaRecorder.isTypeSupported(m)) return m;
+  }
+  return '';
+}
+
+function loadVideo(v, url){
+  return new Promise(r => { v.onloadeddata = () => r(); v.src = url; v.load(); });
+}
+function seek(v, t){
+  return new Promise(r => { v.onseeked = () => r(); v.currentTime = t; });
+}
+
+function drawFrame(src, w, h){
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, w, h);
+  const sw = src.videoWidth || src.naturalWidth, sh = src.videoHeight || src.naturalHeight;
+  if (!sw || !sh) return;
+  const s = Math.max(w / sw, h / sh);
+  const dw = sw * s, dh = sh * s;
+  ctx.drawImage(src, (w - dw) / 2, (h - dh) / 2, dw, dh);
+}
+
+function drawCaption(w, h){
+  const t = $('caption').value.trim();
+  if (!t) return;
+  ctx.font = `bold ${Math.round(h * 0.045)}px system-ui, sans-serif`;
+  ctx.textAlign = 'center';
+  ctx.lineWidth = Math.round(h * 0.008);
+  ctx.strokeStyle = '#000';
+  ctx.fillStyle = '#fff';
+  ctx.strokeText(t, w / 2, h * 0.9);
+  ctx.fillText(t, w / 2, h * 0.9);
+}
+
+function timed(seconds, draw){
+  return new Promise(res => {
+    const end = performance.now() + seconds * 1000;
+    const loop = () => {
+      draw();
+      if (performance.now() < end) requestAnimationFrame(loop);
+      else res();
+    };
+    loop();
+  });
+}
+
+async function playSegments(segs){
+  const [w, h] = dims();
+  cv.width = w; cv.height = h;
+  for (const s of segs) {
+    if (s.clip.type === 'image') {
+      hi.src = s.clip.url;
+      await hi.decode().catch(() => {});
+      await timed(s.dur, () => { drawFrame(hi, w, h); drawCaption(w, h); });
+    } else {
+      await loadVideo(hv, s.clip.url);
+      const maxStart = Math.max(0, (hv.duration || 0) - s.dur);
+      await seek(hv, Math.min(s.start, maxStart));
+      hv.play().catch(() => {});
+      await timed(s.dur, () => { drawFrame(hv, w, h); drawCaption(w, h); });
+      hv.pause();
+    }
+  }
+}
+
+$('prev').onclick = async () => {
+  if (!clips.length) return alert('Clips එකතු කරන්න');
+  $('status').textContent = 'Preview...';
+  const parts = buildParts();
+  await playSegments(parts[0]);
+  $('status').textContent = 'Preview done';
+};
+
+$('make').onclick = async () => {
+  if (!clips.length) return alert('Clips එකතු කරන්න');
+  if (!window.MediaRecorder) return alert('මේ browser එකෙන් video record කරන්න බැහැ. Chrome හෝ Edge පාවිච්චි කරන්න.');
+  $('make').disabled = true;
+  $('parts').innerHTML = '';
+  const parts = buildParts();
+  const mime = pickMime();
+  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+
+  for (let p = 0; p < parts.length; p++) {
+    $('status').textContent = `Part ${p + 1}/${parts.length} හදනවා... (තත්පර ගණනට සමානව රැඳෙන්න)`;
+    const [w, h] = dims();
+    cv.width = w; cv.height = h;
+    const stream = cv.captureStream(30);
+    if (musicUrl) {
+      try {
+        ma.currentTime = p * 55;
+        const ms = ma.captureStream ? ma.captureStream() : null;
+        if (ms) ms.getAudioTracks().forEach(t => stream.addTrack(t));
+        ma.play().catch(() => {});
+      } catch (e) {}
+    }
+    const rec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const chunks = [];
+    rec.ondataavailable = e => { if (e.data.size) chunks.push(e.data); };
+    const stopped = new Promise(r => rec.onstop = r);
+    rec.start(250);
+    await playSegments(parts[p]);
+    rec.stop();
+    await stopped;
+    ma.pause();
+
+    const blob = new Blob(chunks, { type: mime || 'video/webm' });
+    const secs = Math.round(parts[p].reduce((s, x) => s + x.dur, 0));
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `clip_part${p + 1}.${ext}`;
+    a.textContent = `⬇ Part ${p + 1} (${secs}s)`;
+    $('parts').appendChild(a);
+  }
+  $('status').textContent = `Done! ${parts.length} part(s) හැදුවා.`;
+  $('make').disabled = false;
+};
+</script>
+</body>
+</html>
